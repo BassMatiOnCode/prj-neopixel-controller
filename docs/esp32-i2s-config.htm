@@ -1,0 +1,202 @@
+﻿<html lang="en"><head>
+<meta charset="utf-8" />
+<title>ESP32 I2S Configuration</title>
+
+</head><body>
+
+<h1>ESP32 I2S Configuration</h1>
+
+<h2 cbc>Q&A</h2><div>
+
+<dl>
+<dt>In an ESP32 microcontroller, where does the I2S peripheral gets its clock from?</dt><dd>
+	<p>The I2S peripheral primarily gets its clock from one of three sources, depending on your precision requirements:</p>
+	<ol>
+	<li>PLL_D2_CLK (160 MHz): This is the most common source. It is derived from the main System PLL. While convenient, it may have slight jitter or fractional rounding issues for very specific non-standard audio sample rates.</li>
+	<li>APLL_CLK (Audio PLL): A dedicated, high-precision analog PLL specifically designed for audio. It can be tuned to output frequencies between 16 MHz and 128 MHz with extremely high resolution. If you need a perfect 44.1 kHz or 96 kHz sample rate with minimal jitter, the APLL is the best choice.</li>
+	<li>MCLK signal from an external crystal or oscillator via a GPIO pin if your application requires synchronization with an external master device.</li>
+	</ol>
+	<p>Once a clock source is selected, the signal passes through several stages to reach the final bit clock used by your hardware.</p>
+	<ol>
+	<li>Clock source selector: The I2S_CLKM_CONF_REG register selects between the PLL or APLL.</li>
+	<li>The Pre-Divider ($N$): A fractional divider ($f_{clkm}$) scales the high-frequency source down.</li>
+	<li>The Bit Clock Divider ($M$): This further divides the signal to create the BCLK (Bit Clock), which shifts individual bits of data.</li>
+	<li>The Word Select (WS): Finally, the clock is divided by the "standard" (usually 32 or 64 bits per frame) to create the LRCK (Left/Right Clock), which defines the sample rate (e.g., 48 kHz)</li>
+	</ol>
+	<p>The APLL clock requirese more power and requires manual configuration, but is more precice (low jitter).</p>
+	</dd>
+
+<dt>Can I route the o I2Sn_CLK to an ESP32 port pin?</dt><dd>
+	<p>You need the GPIO Matrix to route the I2Sn_CLK, often referred to as the "Master Clock" or MCLK), to a GPIO pin on the ESP32. In the ESP-IDF framework, the signal is called "CLK_I2S_MUX". </p>
+	<p>Depending on which I2S peripheral you are using, the signal name in the GPIO Matrix is:</p>
+	<ol>
+	<li>I2S0: I2S0O_WS_OUT (for Word Select), CLK_I2S_MUX.</li>
+	<li>I2S1: CLK_I2S_MUX is also used, but the routing depends on the index.</li>
+	</ol>
+	<p>Method A: If you are using the modern I2S driver, you can configure the "mclk_gpio_num" in your pin configuration structure:</p>
+	<pre>
+i2s_pin_config_t pin_config = {
+	.<hi>mck_io_num</hi> = GPIO_NUM_0,
+	.bck_io_num = GPIO_NUM_4,
+	.ws_io_num  = GPIO_NUM_5,
+	.data_out_num = GPIO_NUM_18,
+	.data_in_num = -1
+	} ;
+	</pre>
+	<p>Method B: Manual Register/Matrix Mapping</p>
+	<p>If you are writing a custom driver or need manual control, you use the PIN_FUNC_SELECT and gpio_matrix_out functions:</p>
+	<ol>
+	<li>Set the GPIO to function as a standard output (Function 1).</li>
+	<li>Route I2S0O_BCK_OUT or the MCLK signal to that GPIO. For the MCLK (I2Sn_CLK): Signal Index for I2S0: I2S0O_WS_OUT (Index 140), or CLK_I2S_MUX (Index 140-143 depending on the chip revision).</li>
+	</ol>
+	</dd>
+
+<dt>How can I obtain an MCLK (I2Sn_CLK) with four times the I2S bit clock (BCLK)?</dt><dd>
+	<p>Configure your clock dividers (N, a, b) such that MCLK = 4 &times; f<sub>sample</sub> &times; WordSize &times; 2</p>
+	<p>In the ESP-IDF, this is usually handled by setting the mclk_multiple parameter in your I2S config to I2S_MCLK_MULTIPLE_128 or similar, depending on your bit depth.</p>
+	</dd>
+
+<dt>I need a BCLK of 800 kHz, an MCLK of 4 times 800 kHz = 3.2 Mhz, and a sample size of 16 bits per channel.</dt><dd>
+	<p>Assuming a PLL clock frequency of 160 MHz:</p>
+	<ol>
+	<li>To get MCLK (3.2 MHz), set the main divider (N) to 160 MHz / 3.2 MHz = 50.</li>
+	<li>The BCK is MCLK / 4.</li>
+	</ol>
+	<p>Assuming the use of IS0:</p>
+	<pre>
+#include "soc/i2s_reg.h"
+#include "soc/i2s_struct.h"
+
+void configure_i2s_raw_clocks() {
+    <cc>// 1. Reset the peripheral and FIFO</cc>
+    I2S0.conf.rx_reset = 1; 
+	I2S0.conf.rx_reset = 0;
+    I2S0.conf.tx_reset = 1; 
+	I2S0.conf.tx_reset = 0;
+    I2S0.fifo_conf.tx_fifo_mod_force_en = 1;
+
+    <cc>// 2. Configure the MCLK (I2Sn_CLK)</cc>
+    <cc>// Formula: f_mclk = f_pll / (N + b/a)</cc>
+    <cc>// We want 160 / 50 = 3.2 MHz</cc>
+    I2S0.clkm_conf.clka_en = 0;  <cc>// Use PLL_D2_CLK (160MHz)</cc>
+    I2S0.clkm_conf.clkm_div_num = 50;  <cc>// N = 50</cc>
+    I2S0.clkm_conf.clkm_div_a = 1;  <cc>// a = 1</cc>
+    I2S0.clkm_conf.clkm_div_b = 0;  <cc>// b = 0</cc>
+
+    <cc>// 3. Configure the BCLK (Bit Clock)</cc>
+    <cc>// We want BCLK = MCLK / 4 = 800 kHz</cc>
+    <cc>// Note: The register value is the divisor</cc>
+    I2S0.sample_rate_conf.tx_bck_div_num = 4; 
+
+    <cc>// 4. Set communication format for 16-bit</cc>
+    <cc>// tx_chan_mod: 0=two channels 1=right 2=left</cc>
+    I2S0.sample_rate_conf.tx_bits_mod = 16; 
+    I2S0.fifo_conf.tx_fifo_mod = 0;  <cc>// 16-bit dual channel packing</cc>
+    
+    <cc>// 5. Route MCLK to a pin (e.g., GPIO 18) as discussed before</cc>
+    PIN_FUNC_SELECT( GPIO_PIN_MUX_REG[ 18 ], PIN_FUNC_GPIO );
+    gpio_set_direction( 18, GPIO_MODE_OUTPUT );
+    gpio_matrix_out( 18, CLK_I2S_MUX_IDX, false, false );
+}
+	</pre>
+	</dd>
+
+<dt>How to prevent the WS routing</dt><dd>
+	<p>In your register-level setup, you simply do nothing for the WS signal index. To output only the MCLK and BCLK, you only call gpio_matrix_out for those specific signals. Here is how your pin routing should look:</p>
+	<pre>
+<cc>// Route MCLK (I2Sn_CLK) to GPIO 18</cc>
+PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[18], PIN_FUNC_GPIO);
+gpio_set_direction(18, GPIO_MODE_OUTPUT);
+gpio_matrix_out(18, CLK_I2S_MUX_IDX, false, false);
+
+<cc>// Route BCLK (Bit Clock) to GPIO 19</cc>
+PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[19], PIN_FUNC_GPIO);
+gpio_set_direction(19, GPIO_MODE_OUTPUT);
+gpio_matrix_out(19, I2S0O_BCK_OUT_IDX, false, false);
+
+<cc>// DO NOT route I2S0O_WS_OUT_IDX to any pin.</cc>
+<cc>// Result: WS stays internal; the pin remains in its default state (or whatever you set it to).</cc>
+	</pre>
+	</dd>
+</dl>
+
+<dt>Register Configuration for Data Alignment</dt><dd>
+	<p>To ensure the 32-bit DMA word is correctly sliced into two 16-bit samples, ensure these bits are set in the I2S_SAMPLE_RATE_CONF_REG and I2S_FIFO_CONF_REG:</p>
+	<pre>
+<cc>// Ensure we are in 16-bit mode</cc>
+I2S0.sample_rate_conf.tx_bits_mod = 16;
+
+<cc>// FIFO configuration: </cc>
+<cc>// tx_fifo_mod = 0: 16-bit dual channel (normal)</cc>
+<cc>// tx_fifo_mod = 1: 16-bit single channel (mono) -> Don't use this!</cc>
+I2S0.fifo_conf.tx_fifo_mod = 0; 
+
+<cc>// Important: MSB or LSB first? </cc>
+<cc>// Standard I2S is MSB first.</cc>
+I2S0.conf.tx_msb_shift = 1;	</pre>
+	</dd>
+
+<dt>Buffer Allocation</dt><dd>
+	<p>Because the DMA controller is natively 32-bit, your 16-bit array must have an even number of elements so that the total byte count is a multiple of 4.</p>
+	<pre>
+<cc>// Example: Buffer for 1000 samples</cc>
+<cc>// Total size = 1000 * 2 bytes = 2000 bytes (divisible by 4, so DMA is happy)</cc>
+uint16_t *dma_buffer = (uint16_t *)heap_caps_malloc(2000, MALLOC_CAP_DMA);
+for ( int i = 0 ; i < 1000 ; i++ ) dma_buffer[ i ] = my_data_values[ i ];
+	</pre>
+	</dd>
+
+<dt>Setting up the DMA Descriptor</dt><dd>
+	<p>Each descriptor can handle a maximum of 4092 bytes of data. For your 16-bit samples, that’s 2046 samples per descriptor.</p>
+	<pre>
+#include "rom/lldesc.h"
+
+<cc>// Define the descriptor and the data buffer</cc>
+lldesc_t i2s_dma_desc;
+uint16_t i2s_buffer[1024];  <cc>// 2048 bytes total (DMA friendly)</cc>
+
+void setup_dma_descriptor() {
+    <cc>// Initialize the buffer with some data</cc>
+    for ( int i = 0 ; i < 1024 ; i++ ) i2s_buffer[ i ] = i;  <cc>// Example: a simple ramp</cc>
+
+    <cc>// Configure the descriptor
+    i2s_dma_desc.length = 1024 * 2 ;  <cc>// Number of bytes to transmit</cc>
+    i2s_dma_desc.size = 1024 * 2 ;  <cc>// Size of the buffer in bytes</cc>
+    i2s_dma_desc.owner = 1 ;  <cc>// 1 = DMA controller owns this</cc>
+    i2s_dma_desc.sos_eof = 1 ;  <cc>// Mark as End of Frame</cc>
+    i2s_dma_desc.buf = (uint8_t *) i2s_buffer ;  <cc>// Pointer to the data</cc>
+    i2s_dma_desc.empty = (uint32_t) &i2s_dma_desc ;  <cc>// Link to next (point to self for a loop)</cc>
+    i2s_dma_desc.eof = 1;
+	}
+	</pre>
+	</dd>
+
+<dt>Linking DMA to the I2S Peripheral
+Once the descriptor is ready, you have to point the I2S hardware to it and trigger the start.</dt>
+
+<dt>Register Configuration for PCM Mode</dt><dd>
+	<p>Communication Format: Set the I2S to PCM/DSP mode instead of I2S mode. In PCM mode, the WS signal becomes a short pulse (Sync) or can be configured to stay high, but the data is sent in one long continuous stream of 16-bit words.</p>
+	<p>Channel Mode:</p>
+	<pre>
+<cc>// 1. Set the mode to PCM (Pulse Code Modulation)</cc>
+<cc>// On ESP32, this is often handled by clearing the standard I2S bits </cc>
+<cc>// and setting the tx_short_sync or tx_msb_shift bits.</cc>
+I2S0.conf.tx_msb_shift = 1;     <cc>// Phillips I2S uses 1-bit delay; PCM typically uses 0 or 1 </cc>
+I2S0.conf.tx_short_sync = 1;    <cc>// 1=PCM Short Sync mode 0=Long Sync (I2S)</cc>
+
+<cc>// 2. Set the channel mode to Mono to treat data as a single stream</cc>
+<cc>// Even though the DMA is 32-bit, this tells the peripheral to </cc>
+<cc>// pull one 16-bit sample at a time per BCLK frame logic.</cc>
+I2S0.conf_chan.tx_chan_mod = 1; <cc>// 1=Mono mode; 0=Stereo mode</cc>
+
+<cc>// 3. Adjust the Word Select (WS) behavior for PCM</cc>
+<cc>// In PCM mode, WS usually acts as a "Sync" pulse. </cc>
+<cc>// If you aren't using the WS pin, this is just internal housekeeping.</cc>
+I2S0.conf.tx_right_first = 1;
+	</pre>
+
+	</dd>
+
+</div><!--h2--Q&A-->
+
+</body></html>

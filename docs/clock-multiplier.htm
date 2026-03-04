@@ -1,0 +1,434 @@
+﻿<html><head>
+<link rel="stylesheet" href="/inc/webcat/page-structure/study-page.css" />
+<style>
+table { border-collapse : collapse }
+td, th { border : 1px solid silver ; padding : 3px 5px }
+th { font-weight : normal }
+</style>
+</head><body>
+
+<h2 cbc>ESP32</h2><div>
+
+<h3 cbc>I2S Peripheral</h3><div>
+
+<p>The I2S peripheral primarily gets its clock from one of three sources:</p>
+
+<ol>
+<li>PLL_D2_CLK (160 MHz): This is the most common source. It is derived from the main System PLL. While convenient, it may have slight jitter or fractional rounding issues for very specific non-standard audio sample rates.</li>
+
+<li>APLL_CLK (Audio PLL): This is a dedicated, high-precision analog PLL specifically designed for audio. It can be tuned to output frequencies between 16 MHz and 128 MHz with extremely high resolution. If you need a perfect 44.1 kHz or 96 kHz sample rate with minimal jitter, the APLL is the best choice.</li>
+
+<li>External Clock (MCLK): The ESP32 can also receive a clock signal from an external crystal or oscillator via a GPIO pin if your application requires synchronization with an external master device.</li>
+</ol>
+
+</div><!--h2--I2S Peripheral-->
+
+</div><!--h2--ESP32-->
+
+<h2 cbc>Design Ideas</h2><div>
+
+<p>We need a counter to generate the PWM timing. The clock speed must be (at least) four times of the bitclock frequency f<sub>BCLK</sub>. We can generate this clock from a BCLK signal with a 4x clock multiplier, or we can use a higher frequency master clock signal MCLK.</p>
+
+<table><tbody><tr>
+	<th scope="row" rowspan="2">Counter</th>
+	<td>0</td>
+	<td>0</td>
+	<td>1</td>
+	<td>1</td>
+</tr><tr>
+	<td>0</td>
+	<td>1</td>
+	<td>0</td>
+	<td>1</td>
+</tr><tr>
+	<th>A</th>
+	<td>1</td>
+	<td>0</td>
+	<td>0</td>
+	<td>0</td>
+</tr><tr>
+	<th>B</th>
+	<td>1</td>
+	<td>1</td>
+	<td>1</td>
+	<td>0</td>
+</tr></tbody></table>
+
+</div><!--h2--Design Ideas-->
+
+<h2 cbc>I2S Interface Timing</h2><div>
+
+<ol>
+<li>MSB is transmitted first.</li>
+<li>Transmitter clocks data on the falling edge of the bit clock.</li>
+<li>Receiver samples data on the rising edge of the bit clock BCLK.</li>
+</ol>
+
+<figure class="figure"><figcaption>Philips timing</figcaption>
+<img src="i2s-timing-philips.png" width="500" />
+</figure>
+
+</div><!--h2--I2S Interface Timing-->
+
+<h2>Serial Data Bit Latch</h2><div>
+
+<p>A 74HC74 is used to store the data bit. The D input is clocked in on the rising edge of its clock input C. The clock input can be connected to BCLK.</p>
+
+</div><!--h2--Serial Data Bit Latch-->
+
+<h2 cbc>Timing Counter</h2><div>
+
+<p>The timing is controlled by a 4-bit asynchronous ripple counter 74HC393.</p>
+
+</div><!--h2--Timing Counter-->
+
+
+
+Today
+You said
+I have a rectangular digital clock signal, roughly 50% duty cycle. How can I double the frequency and maintain a 50% duty cycle?
+Copilot said
+A clean way to double the frequency of a digital clock and keep a 50% duty cycle is to generate both edges of the original clock and then combine them. In other words, you create pulses on rising and falling edges and use those to toggle a flip‑flop at twice the original rate.
+
+Below are the most common and reliable methods.
+
+🔧 Method 1 — XOR the clock with a delayed version of itself (simple logic solution)
+This is a classic frequency doubler:
+
+Pass the clock through a small delay element (a few gate delays).
+
+XOR the delayed clock with the original.
+
+This produces a pulse on every transition (rising and falling), giving you 2× the frequency.
+
+Pros
+Very simple (one delay + one XOR).
+
+Works at high speeds.
+
+Cons
+Output duty cycle depends on the delay.
+
+Output is not a perfect 50% duty cycle unless you reshape it afterward.
+
+If you need a perfect 50% duty cycle, you must follow this with a flip‑flop that toggles on each pulse.
+
+🔧 Method 2 — Use a flip‑flop toggled by both edges (best for clean 50% duty cycle)
+If your technology supports dual‑edge triggered flip‑flops, you can do:
+
+Code
+
+
+Copy
+on rising_edge(clk) or falling_edge(clk):
+    out <= NOT out
+This produces:
+
+Output frequency = 2 × input frequency
+
+Duty cycle = exactly 50%
+
+Pros
+Cleanest solution.
+
+Perfect 50% duty cycle.
+
+No analog delay matching.
+
+Cons
+Requires dual‑edge triggered FF (not always available in FPGAs).
+
+🔧 Method 3 — Use two flip‑flops and an OR gate (FPGA‑friendly)
+If you don’t have dual‑edge FFs, you can synthesize the same behavior:
+
+FF1 toggles on rising edges.
+
+FF2 toggles on falling edges.
+
+OR (or XOR) the two outputs.
+
+This gives a clean 2× clock with a 50% duty cycle.
+
+🔧 Method 4 — Use a PLL or DCM (most robust in practice)
+If you're working with an FPGA or ASIC that includes clock‑management hardware:
+
+Use a PLL, MMCM, or DCM to multiply the clock by 2.
+
+These blocks guarantee:
+
+precise frequency multiplication
+
+perfect 50% duty cycle
+
+low jitter
+
+This is the recommended method for real hardware designs.
+
+🧭 Which method should you choose?
+Requirement	Best Method
+Perfect 50% duty cycle	PLL / DCM / MMCM
+No clock‑management hardware	Dual‑edge FF or two‑FF method
+Very simple logic	XOR + delay (but duty cycle may vary)
+High‑speed ASIC	Dual‑edge FF
+If you tell me what platform you're using (FPGA, microcontroller, discrete logic, ASIC), I can point you to the exact circuit that will work best for your situation.
+
+
+
+
+
+
+You said
+I'm using discrete logic. Can you recommend a 74HCxxx component for the FFs?
+Copilot said
+
+See my thinking
+Nice, discrete logic—love that.
+
+Short answer: use standard edge‑triggered D or JK flip‑flops and build the double‑edge behavior yourself. A few good 74HC parts:
+
+74HC74 – dual D‑type flip‑flop, positive‑edge triggered
+
+74HC109 – dual JK flip‑flop, negative‑edge triggered with clear
+
+74HC112 – dual JK flip‑flop, negative‑edge triggered with preset/clear
+
+You won’t find a true dual‑edge‑triggered FF in the vanilla 74HC family, so the usual trick is:
+
+Option 1 – Two D‑FFs (74HC74) plus simple glue
+Generate two clocks:
+
+CLK (original clock)
+
+CLK_INV = inverted clock (use one gate of a 74HC04 or similar)
+
+Use two D‑FFs:
+
+FF1 clocked by CLK
+
+FF2 clocked by CLK_INV
+
+Make them alternate:
+
+Tie both D inputs so that the outputs form a 2‑phase sequence, then combine them:
+
+Easiest: make FF1 and FF2 outputs non‑overlapping and then OR them (e.g. with 74HC32).
+
+Conceptually: FF1 goes high on one edge, FF2 goes high on the next, etc., so the OR output toggles at 2× frequency with ~50% duty.
+
+This is the “two flip‑flops and OR gate” version of the earlier method.
+
+Option 2 – JK flip‑flop as a toggle (74HC109 or 74HC112)
+A JK FF with J = K = 1 acts as a toggle on each active clock edge.
+
+You can do:
+
+FF1 (JK) clocked on rising edge of CLK (if you pick a positive‑edge device)
+
+FF2 (JK) clocked on inverted CLK (or a negative‑edge device with non‑inverted CLK)
+
+Combine outputs (again, OR or XOR depending on exact phasing) to get a 2× clock.
+
+If you want something very concrete
+If you’re okay with a small parts list, a practical combo is:
+
+1× 74HC74 – gives you two D‑FFs
+
+1× 74HC04 – inverter for CLK
+
+1× 74HC32 – OR gate
+
+That’s enough to build a robust 2× clock with a near‑perfect 50% duty cycle.
+
+If you tell me your supply voltage and max frequency, I can sketch a specific wiring (who clocks what, how to tie D, and how to reset).
+
+
+
+
+
+
+You said
+Supply voltage is 3.3 V, max frequency is 1 MHz.
+Copilot said
+
+See my thinking
+Nice, those are very relaxed specs—74HC at 3.3 V and 1 MHz is absolutely fine.
+
+Here’s a concrete, minimal way to do it with common parts.
+
+Recommended parts
+74HC74 – dual D‑type flip‑flop, positive‑edge triggered
+
+74HC04 – hex inverter (for clock inversion and maybe reset shaping)
+
+74HC32 – quad 2‑input OR gate
+
+That’s enough to build a clean 2× clock with ~50% duty cycle.
+
+Conceptual behavior
+You’ll create two non‑overlapping phases from your original clock and then OR them:
+
+One flip‑flop responds to the rising edges of the input clock.
+
+The other responds (effectively) to the falling edges by being clocked with an inverted clock.
+
+Their outputs are arranged so that:
+
+FF1 output is high for one half‑cycle of the doubled clock.
+
+FF2 output is high for the other half‑cycle.
+
+OR the two outputs → you get a 2× frequency signal with a 50% duty cycle.
+
+Concrete wiring with 74HC74
+Let’s call your input clock CLK and the doubled output CLK2X.
+
+1. Generate inverted clock
+
+Use one gate of 74HC04:
+
+Input: CLK
+
+Output: CLK_INV
+
+2. Use the two D‑FFs in 74HC74
+
+FF1:
+
+CLK pin: CLK
+
+D pin: tied to NOT(Q1) (feedback through another inverter gate, or use Q̅ if available)
+
+This makes FF1 toggle on every rising edge of CLK.
+
+FF2:
+
+CLK pin: CLK_INV
+
+D pin: tied to NOT(Q2) (same idea—toggle on every rising edge of CLK_INV, i.e., falling edges of CLK).
+
+Now FF1 toggles on rising edges, FF2 toggles on falling edges.
+
+3. Phase alignment
+
+Initialize both FFs with a reset so that:
+
+At power‑up, Q1 = 0, Q2 = 0.
+
+After the first few edges, they’ll settle into an alternating pattern:
+
+Q1 high during one half of the 2× period,
+
+Q2 high during the other half.
+
+4. Combine outputs
+
+Use one gate of 74HC32:
+
+Inputs: Q1, Q2
+
+Output: CLK2X
+
+CLK2X will now have:
+
+Frequency ≈ 2 × CLK
+
+Duty cycle ≈ 50% (limited mainly by propagation delays, which are tiny at 1 MHz).
+
+If you want, I can write out a small timing table (edge by edge) so you can sanity‑check the behavior while you breadboard or simulate it.
+
+
+
+
+
+
+You said
+Very nice. Next problem: How can I quadruple the clock frequency?
+Copilot said
+
+See my thinking
+Nice progression—you’re basically building a little clock‑multiplier ladder now.
+
+At 1 MHz and 3.3 V, the easiest practical way to get 4× from discrete 74HC is:
+
+Overview: just cascade the doubler you already have
+You already have a 1× → 2× doubler using:
+
+74HC74 (2× D‑FF)
+
+74HC04 (inverter)
+
+74HC32 (OR)
+
+To get 4×, just run the same doubler again, using the 2× clock as the input to a second identical stage:
+
+Stage 1: CLK → CLK2X
+
+Stage 2: CLK2X → CLK4X
+
+Each stage:
+
+Uses two flip‑flops toggling on opposite edges (via inverted clock).
+
+ORs their outputs to get a 50 %‑ish duty 2× clock.
+
+At 1 MHz, the propagation delays are tiny compared to the period, so duty‑cycle error will be negligible.
+
+Concrete part list for 4×
+For a clean 4× chain:
+
+2× 74HC74 – four D‑FFs total (two per doubler stage)
+
+2× 74HC04 – one inverter per stage (you’ll have spare inverters)
+
+2× 74HC32 – one OR gate per stage (you’ll have spare ORs)
+
+You can share reset between all flip‑flops so the phases start in a known state.
+
+Block‑level wiring idea
+Stage 1 (1× → 2×):
+
+Input clock: CLK
+
+Build exactly the circuit we discussed:
+
+Invert CLK with 74HC04 → CLK_INV1
+
+Two FFs in 74HC74:
+
+FF1 clocked by CLK, toggling (D = ¬Q1)
+
+FF2 clocked by CLK_INV1, toggling (D = ¬Q2)
+
+OR Q1 and Q2 → CLK2X
+
+Stage 2 (2× → 4×):
+
+Input clock: CLK2X
+
+Repeat the same pattern:
+
+Invert CLK2X with another 74HC04 gate → CLK2X_INV
+
+Two more FFs (second 74HC74):
+
+FF3 clocked by CLK2X, toggling (D = ¬Q3)
+
+FF4 clocked by CLK2X_INV, toggling (D = ¬Q4)
+
+OR Q3 and Q4 → CLK4X
+
+CLK4X is your ~50 % duty, 4×‑frequency clock.
+
+If you’d like, I can sketch a small timing table (edges 0–7) showing how Q1–Q4 evolve and where the 4× waveform comes from, so you can sanity‑check it against a simulator or scope.
+
+
+
+
+
+
+
+
+Message Copilot
+
+
+</body></html>

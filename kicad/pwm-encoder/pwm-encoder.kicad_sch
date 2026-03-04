@@ -1,0 +1,98 @@
+(kicad_sch
+	(version 20250114)
+	(generator "eeschema")
+	(generator_version "9.0")
+	(uuid "699cd35b-7cfc-406a-a80e-ac024c5799d9")
+	(paper "A4")
+	(lib_symbols)
+	(sheet
+		(at 30.48 20.32)
+		(size 53.34 12.7)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(stroke
+			(width 0.1524)
+			(type solid)
+		)
+		(fill
+			(color 0 0 0 0.0000)
+		)
+		(uuid "3618ae18-ca77-4cac-8aef-c850fa02e777")
+		(property "Sheetname" "`Clock and Reset (page 2)"
+			(at 30.48 19.6084 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Sheetfile" "clock-reset.kicad_sch"
+			(at 30.48 33.6046 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left top)
+			)
+		)
+		(instances
+			(project "pwm-encoder"
+				(path "/699cd35b-7cfc-406a-a80e-ac024c5799d9"
+					(page "2")
+				)
+			)
+		)
+	)
+	(sheet
+		(at 30.48 40.64)
+		(size 53.34 12.7)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(stroke
+			(width 0.1524)
+			(type solid)
+		)
+		(fill
+			(color 0 0 0 0.0000)
+		)
+		(uuid "c3c89ce6-1a13-4316-ab78-5caa6ed0763e")
+		(property "Sheetname" "PWM Modulator"
+			(at 30.48 39.9284 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Sheetfile" "modulator.kicad_sch"
+			(at 30.48 53.9246 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left top)
+			)
+		)
+		(instances
+			(project "pwm-encoder"
+				(path "/699cd35b-7cfc-406a-a80e-ac024c5799d9"
+					(page "3")
+				)
+			)
+		)
+	)
+	(sheet_instances
+		(path "/"
+			(page "1")
+		)
+	)
+	(embedded_fonts no)
+)

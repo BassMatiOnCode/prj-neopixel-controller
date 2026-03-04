@@ -1,0 +1,98 @@
+(kicad_sch
+	(version 20250114)
+	(generator "eeschema")
+	(generator_version "9.0")
+	(uuid "573d7280-712a-43e6-9d0d-34e6c252f0a9")
+	(paper "A4")
+	(lib_symbols)
+	(sheet
+		(at 29.21 41.91)
+		(size 30.48 3.81)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(stroke
+			(width 0.1524)
+			(type solid)
+		)
+		(fill
+			(color 0 0 0 0.0000)
+		)
+		(uuid "0f30a77e-8da2-4570-b272-80f51ccef844")
+		(property "Sheetname" "PWM Encoder"
+			(at 29.21 41.1984 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Sheetfile" "pwm-encoder.kicad_sch"
+			(at 29.21 46.3046 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left top)
+			)
+		)
+		(instances
+			(project "i2s-pwm-converter"
+				(path "/573d7280-712a-43e6-9d0d-34e6c252f0a9"
+					(page "3")
+				)
+			)
+		)
+	)
+	(sheet
+		(at 29.21 27.94)
+		(size 30.48 3.81)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(stroke
+			(width 0.1524)
+			(type solid)
+		)
+		(fill
+			(color 0 0 0 0.0000)
+		)
+		(uuid "ac0077bb-0e65-4970-8ac2-67a94756b09a")
+		(property "Sheetname" "Clock Multiplier"
+			(at 29.21 27.2284 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Sheetfile" "clock-multiplier.kicad_sch"
+			(at 29.21 32.3346 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left top)
+			)
+		)
+		(instances
+			(project "i2s-pwm-converter"
+				(path "/573d7280-712a-43e6-9d0d-34e6c252f0a9"
+					(page "2")
+				)
+			)
+		)
+	)
+	(sheet_instances
+		(path "/"
+			(page "1")
+		)
+	)
+	(embedded_fonts no)
+)

@@ -1,0 +1,670 @@
+﻿<html lang="en"><head>
+
+<meta charset="utf-8" />
+<title></title>
+
+</head><body>
+
+<h1>Using the ESP32 SPI</h1>
+
+<p>An SPI  with a bit clock of 3.2 MHz can send bit patterns 1000 and 1110 for zeroes and ones.</p>
+
+<h2 cbc>Introduction</h2><div>
+
+<p>To set up the RMT, we need to define two symbols (zero and one) with high and low time duration values (0.9375 µs and 0.3125 µs).</p>
+
+<ol>
+<li>Set RMT resolution to 10 MHz.</li>
+<li>Configure the Copy Encoder.</li>
+<li>Transmit via DMA.</li>
+</ol>
+
+<p>We use an 80 MHz clock source with a divider of 2, which gives us 25 ns tick frequency. 1/4 bit time then equals 12 ticks, 3/4 bit time equals 38 ticks, a full bit time equals 50 ticks.</p>
+
+<figure class="listing"><figcaption>RMT setup code</figcaption><pre>
+rmt_tx_channel_config_t tx_chan_config = {
+	.clk_src = RMT_CLK_SRC_DEFAULT, // usually 80Mhz
+	.gpio_num = GPIO_NUM_18,
+	.mem_block_symbols = 64,
+	.resolution_hz = 10000000, // 10MHz = 100ns per tick
+	.trans_queue_depth = 4,
+	};
+
+// For 800kHz, the total period is 12.5 ticks at 10MHz. 
+// You would likely use a higher resolution (like 40MHz) 
+// to get whole numbers for the 25%/75% split.
+</pre></figure>
+
+
+<pre>
+#include "driver/rmt_tx.h"
+#include "esp_log.h"
+
+#define RMT_RES_HZ 10000000 // 10MHz = 100ns per tick
+#define GPIO_OUT 18
+
+// Define the 800kHz symbols (approx 1.25us total)
+const rmt_symbol_word_t bit0 = {{{ 3, 1, 9, 0 }}}; // 3 ticks HIGH, 9 ticks LOW
+const rmt_symbol_word_t bit1 = {{{ 9, 1, 3, 0 }}}; // 9 ticks HIGH, 3 ticks LOW
+
+void app_main() {
+    // 1. Configure the TX Channel
+    rmt_channel_handle_t tx_chan = NULL;
+    rmt_tx_channel_config_t tx_chan_config = {
+        .clk_src = RMT_CLK_SRC_DEFAULT, 
+        .gpio_num = GPIO_OUT,
+        .mem_block_symbols = 64, // Amount of memory dedicated to the pulse buffer
+        .resolution_hz = RMT_RES_HZ,
+        .trans_queue_depth = 4, 
+    };
+    ESP_ERROR_CHECK(rmt_new_tx_channel(&tx_chan_config, &tx_chan));
+
+    // 2. Enable the Channel
+    ESP_ERROR_CHECK(rmt_enable(tx_chan));
+
+    // 3. Prepare data (This is the bit-stream in memory)
+    uint8_t data_stream[] = {0xAA, 0x0F, 0x55}; 
+    
+    // 4. Convert your data to RMT Symbols
+    // In a real scenario, you'd use a custom 'rmt_encoder' here.
+    // For a simple test, we manually create a symbol array:
+    size_t num_bits = sizeof(data_stream) * 8;
+    rmt_symbol_word_t* symbols = malloc(sizeof(rmt_symbol_word_t) * num_bits);
+
+    for (int i = 0; i < sizeof(data_stream); i++) {
+        for (int bit = 7; bit >= 0; bit--) {
+            symbols[i * 8 + (7 - bit)] = (data_stream[i] & (1 << bit)) ? bit1 : bit0;
+        }
+    }
+
+    // 5. Transmit
+    rmt_transmit_config_t tx_config = { .loop_count = 0 };
+    ESP_ERROR_CHECK(rmt_transmit(tx_chan, NULL, symbols, num_bits, &tx_config));
+
+    // Wait for transmission to finish
+    ESP_ERROR_CHECK(rmt_tx_wait_all_done(tx_chan, -1));
+}
+</pre>
+
+<p>The following code transmits an arbitrary large pattern block in RAM:</p>
+
+<pre>
+void send_large_pwm_block(uint8_t *large_buffer, size_t buffer_size) {
+	<cc>// 1. Setup Channel with DMA</cc>
+	rmt_tx_channel_config_t tx_chan_config = {
+		.clk_src = RMT_CLK_SRC_DEFAULT,
+		.gpio_num = 18,
+		.mem_block_symbols = 64,
+		.resolution_hz = 40000000, // 40MHz
+		.trans_queue_depth = 4,
+		.flags.with_dma = 1,      // Essential for large blocks
+		} ;
+	rmt_channel_handle_t tx_chan = NULL;
+	rmt_new_tx_channel( &tx_chan_config, &tx_chan );
+
+	<cc>// 2. Create the Encoder</cc>
+	rmt_encoder_handle_t pwm_encoder = NULL;
+	rmt_new_pwm_encoder(&pwm_encoder);
+
+	<cc>// 3. Enable and Transmit</cc>
+	rmt_enable( tx_chan );
+	rmt_transmit_config_t tx_config = { .loop_count = 0 };
+	
+	<cc>// This feeds the large_buffer through the encoder using DMA</cc>
+	rmt_transmit( tx_chan, pwm_encoder, large_buffer, buffer_size, &tx_config );
+
+	<cc>// Other stuff that can be done while the pattern is transmitted</cc>
+
+	<cc>// 4. Wait for the hardware to finish</cc>
+	rmt_tx_wait_all_done( tx_chan, -1 );
+}
+</pre>
+</div><!--h2--Introduction-->
+
+<h2 cbc>RMT Symbols</h2><div>
+
+<p>The RMT controller expects a stream of "symbols" in its data buffers. A symbol represents a single data bit, which can be either a "zero bit" or a "one bit". It describes the pulse shape with 4 bytes (level, ticks, level, ticks). The sum of ticks determines the symbol's lenght in time. For Neopixes LEDs, the symbol time is 1.25 µs, which corresponds to a bit clock frequency of 800 kHz.</p>
+
+</div><!--h2--RMT Symbols-->
+
+<h2 cbc>Encoders</h2><div>
+
+<p>The <em>encoder</em> sits between DMA and RMT, and converts a single data byte into a four-byte RMT symbol. There are several built-in encoders in the ESP32-IDF:</p>
+
+<ul>
+<li>Copy encoder: Does nothing, expects that DMA input is already encoded in RMT symbols.</li>
+<li>WS2812 LED strip encoder: Built into the <tt>led_strip</tt> component, knows about the Neopixel timing requirements.</li>
+<li>Canvas encoder: Used for complex pulse-position modulation (PPM).</li>
+<li>Custom encoder: A user-defined callback function that does the translation from bytes to symbols.</li>
+</ul>
+
+</div><!--h2--Encoders-->
+
+<h2 cbc>Using Flash RAM Chunks</h2><div>
+
+<p>To minimize RAM space, patterns stored in flash memory can be used. The pattern is copied into two buffers, A and B, into the RAM. While the RMT controller sends one buffer, the CPU can fill the other. A semaphore synchronizes access to the buffers. The semaphore state is switched in the transmission done callback function (rmt_tx_done_cb):</p>
+
+<pre>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "esp_flash.h"
+
+#define CHUNK_SIZE 4096  <cc>// 4KB chunks</cc>
+uint8_t *buf_a;
+uint8_t *buf_b;
+SemaphoreHandle_t tx_done_sem;
+
+<cc>// Callback: Runs in ISR context</cc>
+static bool IRAM_ATTR rmt_tx_done_cb( rmt_channel_handle_t tx_chan, const rmt_tx_done_event_data_t *edata, void *user_ctx ) {
+	BaseType_t high_task_wakeup = pdFALSE;
+	<cc>// Signal the task that the current transmission is finished</cc>
+	xSemaphoreGiveFromISR( tx_done_sem, &high_task_wakeup );
+	return high_task_wakeup == pdTRUE;
+	}
+</pre>
+
+<p>The following code transmits the entire pattern. Chunks of data are read from the ESP flash memory.</p>
+
+<pre>
+void pwp_stream_task ( void *pvParameters ) {
+	tx_done_sem = xSemaphoreCreateBinary( );
+	
+	<cc>// Allocate DMA-capable memory</cc>
+	buf_a = heap_caps_malloc (CHUNK_SIZE, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL );
+	buf_b = heap_caps_malloc( CHUNK_SIZE, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL );
+
+	uint32_t flash_offset = 0;
+	uint32_t total_size = 1024 * 1024; <cc>// Example: 1MB of data</cc>
+	bool use_buf_a = true;
+
+	<cc>// Pre-load the first buffer</cc>
+	esp_flash_read( NULL, buf_a, flash_offset, CHUNK_SIZE );
+	flash_offset += CHUNK_SIZE;
+
+	while ( flash_offset < total_size ) {
+		uint8_t *current_buf = use_buf_a ? buf_a : buf_b ;
+		uint8_t *next_buf = use_buf_a ? buf_b : buf_a ;
+
+		<cc>// 1. Start transmitting the buffer we already loaded</cc>
+		rmt_transmit( tx_chan, pwm_encoder, current_buf, CHUNK_SIZE, &tx_config );
+
+		<cc>// 2. While hardware transmits, CPU loads the NEXT chunk from Flash</cc>
+		esp_flash_read( NULL, next_buf, flash_offset, CHUNK_SIZE );
+		flash_offset += CHUNK_SIZE;
+
+		<cc>// 3. Wait for the hardware to finish the CURRENT buffer</cc>
+		if ( xSemaphoreTake( tx_done_sem, portMAX_DELAY ) == pdTRUE ) {
+			use_buf_a = ! use_buf_a; <cc>// Flip buffers</cc>
+		}
+	}
+	
+	vTaskDelete( NULL );
+}</pre>
+
+</div><!--h2--Using Flash RAM Chunks-->
+
+<h2 cbc>End of Transmission</h2><div>
+
+<p>A low level of 50 µs or longer indicates the end of transmission to the receiver. A symbol with a length of 0 ticks indicates the the end of transmission to the RMT.</p>
+
+
+<pre>
+<cc>// 50 microseconds LOW (0 ticks HIGH, 2000 ticks LOW)</cc>
+const rmt_symbol_word_t pwm_reset = {{{ 0, 1, 2000, 0 }}};
+</pre>
+
+<p>The modified encoder callback function the looks like this:</p>
+
+<pre>
+static size_t IRAM_ATTR my_encoding_cb (rmt_encoder_t *encoder, 
+	rmt_channel_handle_t channel, const void *primary_data, 
+	size_t data_size, rmt_encode_state_t *ret_state
+	) {
+	my_pwm_encoder_t *pwm_enc = (my_pwm_encoder_t *) encoder;
+	rmt_symbol_word_t *symbols;
+	
+	<cc>// We check if this is the final piece of the large finite block</cc>
+	<cc>// You can pass a 'is_last_chunk' flag via the encoder's state struct</cc>
+	bool is_last = pwm_enc->is_last_chunk; 
+	size_t num_bits = data_size * 8;
+	size_t total_symbols = is_last ? (num_bits + 1) : num_bits;
+	rmt_encoder_get_mem_batch( channel, (void**) &symbols, total_symbols );
+	
+	const uint8_t *data = (const uint8_t * )primary_data;
+	for ( size_t i = 0 ; i < data_size ; i++ ) {
+		for ( int bit = 7 ; bit >= 0 ; bit-- ) {
+			symbols[ i * 8 + (7 - bit) ] = ( data[ i ] & (1 << bit) ) ? pwm_bit1 : pwm_bit0 ;
+		}
+	}
+
+	<cc>// Append the reset pulse if this is the end of the entire block</cc>
+	if ( is_last ) {
+		symbols[ num_bits ] = pwm_reset;
+	}
+	return total_symbols;
+}
+</pre>
+
+<p>In the Ping-Pong streaming task, we simply pass the actual remaining size to the <tt>rmt_transmit()</tt> function. The DMA is smart enough to only read exactly what you tell it.</p>
+
+<pre>
+<cc>// Inside your loop</cc>
+...
+size_t bytes_to_read = ( remaining_bytes > CHUNK_SIZE ) ? CHUNK_SIZE : remaining_bytes ;
+if ( remaining_bytes <= CHUNK_SIZE ) {
+    pwm_enc->is_last_chunk = true;  <cc>// Tell the encoder to add the Reset Pulse</cc>
+}
+rmt_transmit( tx_chan, pwm_encoder, current_buf, bytes_to_read, &tx_config );
+...
+</pre>
+
+<p>The RMT transmitter goes into the idle state after  recognizes an EOT symbol, and outputs a static zero by default. </p>
+
+</div><!--h2--End of Transmission-->
+
+<h2 cbc>The Final Code</h2><div>
+
+<p>In your ESP-IDF project, ensure you have the LED strip component added:</p>
+
+<pre>idf.py add-dependency "espressif/led_strip"</pre>
+
+<p>The following code transmits a LED pattern in SPI Flash:</p>
+
+<pre>
+#include &lt;stdio.h&gt;
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "esp_flash.h"
+#include "driver/rmt_tx.h"
+#include "led_strip_encoder.h"
+
+#define CHUNK_SIZE 4096  <cc>// 4KB internal RAM chunks</cc>
+#define TOTAL_DATA_SIZE (1024 * 1024)  <cc>// 1MB total data in Flash</cc>
+#define GPIO_OUT_PIN 18
+
+static SemaphoreHandle_t tx_done_sem;
+
+<cc>// Callback function, runs when a DMA transfer finishes</cc>
+static bool IRAM_ATTR rmt_tx_done_cb ( 
+	rmt_channel_handle_t tx_chan, 
+	const rmt_tx_done_event_data_t *edata, 
+	void *user_ctx
+	) {
+	BaseType_t high_task_wakeup = pdFALSE;
+	xSemaphoreGiveFromISR( tx_done_sem, &high_task_wakeup );
+	return high_task_wakeup == pdTRUE;
+}
+
+void app_main( void ) 
+	{
+	tx_done_sem = xSemaphoreCreateBinary( );
+
+	<cc>// 1. Setup RMT TX Channel with DMA</cc>
+	rmt_tx_channel_config_t tx_chan_config = {
+		.clk_src = RMT_CLK_SRC_DEFAULT,
+		.gpio_num = GPIO_OUT_PIN,
+		.mem_block_symbols = 64,
+		.resolution_hz = 10000000, // 10MHz (standard for the built-in encoder)
+		.trans_queue_depth = 4,
+		.flags.with_dma = 1,
+		} ;
+	rmt_channel_handle_t tx_chan = NULL;
+	rmt_new_tx_channel( &tx_chan_config, &tx_chan );
+
+	<cc>// 2. Create the Built-in LED Strip Encoder</cc>
+	led_strip_encoder_config_t encoder_config = {
+		.resolution = 10000000, // 10MHz
+		} ;
+	rmt_encoder_handle_t led_encoder = NULL;
+	led_strip_new_encoder( &encoder_config, &led_encoder );
+
+	<cc>// 3. Register the transmission done callback function</cc>
+	rmt_tx_event_callbacks_t cbs = { .on_trans_done = rmt_tx_done_cb };
+	rmt_tx_register_event_callbacks( tx_chan, &cbs, NULL );
+	rmt_enable( tx_chan );
+
+	<cc>// 4. Allocate Ping-Pong Buffers in Internal DMA RAM</cc>
+	uint8_t *buf_a = heap_caps_malloc( CHUNK_SIZE, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL );
+	uint8_t *buf_b = heap_caps_malloc( CHUNK_SIZE, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL );
+	uint32_t flash_offset = 0;
+	bool use_buf_a = true;
+	rmt_transmit_config_t tx_config = { .loop_count = 0 };
+
+	<cc>// 5. Stream the data</cc>
+	printf( "Starting 800kHz Stream from Flash...\n" );
+
+	while ( flash_offset < TOTAL_DATA_SIZE ) {
+		uint8_t *current_ptr = use_buf_a ? buf_a : buf_b ;
+		size_t remaining = TOTAL_DATA_SIZE - flash_offset;
+		size_t to_read = (remaining > CHUNK_SIZE) ? CHUNK_SIZE : remaining;
+
+		<cc>// Load data from SPI Flash into the "other" buffer while RMT is busy</cc>
+		esp_flash_read( NULL, current_ptr, flash_offset, to_read );
+		
+		<cc>// Blast the data</cc>
+		rmt_transmit( tx_chan, led_encoder, current_ptr, to_read, &tx_config );
+
+		<cc>// Wait for the ISR to signal completion</cc>
+		xSemaphoreTake( tx_done_sem, portMAX_DELAY );
+
+		flash_offset += to_read;
+		use_buf_a = !use_buf_a;
+	}
+
+	printf( "Transmission Complete.\n" );
+}
+</pre>
+
+<p>Some notes:</p>
+
+<ul>
+<li>Timing Accuracy: The led_strip_new_encoder uses timings tuned for WS2812B. If your device expects exactly $312.5ns$ (25%) and receives the encoder's default $350ns$ (approx 28%), it should still work fine as most PWM-based ICs have a $\pm 150ns$ tolerance.</li>
+<li>The "Reset" Pulse: This built-in encoder automatically appends a 300µs LOW pulse at the end of every rmt_transmit call.Warning: Because we are chunking (sending 4KB at a time), the encoder might try to insert a 300µs reset pulse between every chunk.Solution: If your receiver glitches because of this, you may need to revert to the Custom Encoder we designed, as that allows us to control exactly when the reset pulse appears (only after the full 1MB).</li>
+</ul>
+
+<p>The "hack" involves a subtle shift in how you use the encoder's configuration. The built-in led_strip_encoder typically includes a "Reset" period (the T<sub>reset</sub>) as part of its state machine. To prevent it from firing between your 4KB chunks, we can effectively "silence" it by setting the reset time to zero in the configuration, or by using the encoder's internal structure to skip the reset state.
+
+However, in ESP-IDF v5.x, the cleanest way to do this without modifying the library source code is to manipulate the led_strip_encoder_config_t to set the reset_ns to 0.</p>
+
+<pre>
+<cc>// 2. Create the Built-in LED Strip Encoder with the "Zero-Reset" Hack</cc>
+rmt_encoder_handle_t led_encoder = NULL;
+led_strip_encoder_config_t encoder_config = {
+	.resolution = 10000000,  <cc>// 10MHz</cc>
+	.reset_ns = 0;  <cc>// suppress reset pulse between chunks of data</cc>
+};
+led_strip_new_encoder( &encoder_config, &led_encoder );
+</pre>
+
+</div><!--h2--The Final Code-->
+
+<h2 cbc>RMT Streaming Mangager</h2><div>
+
+<p>This manager handles the "lifespan" of your stream. It sets up the hardware, manages the ping-pong synchronization, and switches the encoders for the final latch pulse. The C code can easily be ported to C++:</p>
+
+<pre>
+#include "driver/rmt_tx.h"
+#include "led_strip_encoder.h"
+#include "esp_flash.h"
+#include "freertos/semphr.h"
+
+typedef struct {
+	rmt_channel_handle_t tx_chan;
+	rmt_encoder_handle_t body_encoder;  <cc>// Gapless encoder</cc>
+	rmt_encoder_handle_t tail_encoder;  <cc>// 300us reset tail encoder</cc>
+	SemaphoreHandle_t tx_done_sem;
+	uint8_t *bufs[ 2 ];  <cc>// Ping-pong buffers</cc>
+	uint32_t total_size;
+	uint32_t flash_addr;
+	}	rmt_stream_manager_t;
+</pre>
+
+<p>Init and stream:</p>
+
+<pre>
+<cc>// Callback to signal completion</cc>
+static bool IRAM_ATTR on_tx_done (
+	rmt_channel_handle_t chan, 
+	const rmt_tx_done_event_data_t *edata, 
+	void *ctx
+	) {
+	rmt_stream_manager_t *mgr = (rmt_stream_manager_t *) ctx;
+	BaseType_t high_task_wakeup = pdFALSE;
+	xSemaphoreGiveFromISR( mgr->tx_done_sem, &high_task_wakeup );
+	return high_task_wakeup == pdTRUE;
+	}
+
+esp_err_t stream_manager_init ( 
+	rmt_stream_manager_t *mgr, 
+	int gpio_num
+	) {
+	mgr->tx_done_sem = xSemaphoreCreateBinary( );
+	xSemaphoreGive(mgr->tx_done_sem);  <cc>// Prime the pump</cc>
+	
+	<cc>// 1. Setup RMT Channel</cc>
+	rmt_tx_channel_config_t tx_config = {
+		.clk_src = RMT_CLK_SRC_DEFAULT,
+		.gpio_num = gpio_num,
+		.mem_block_symbols = 64,
+		.resolution_hz = 10000000,  <cc>// 10MHz</cc>
+		.trans_queue_depth = 4,  <cc>// we can queue four rmt_transmit() calls with DMA</cc>
+		.flags.with_dma = 1,
+		} ;
+	ESP_ERROR_CHECK( rmt_new_tx_channel( &tx_config, &mgr->tx_chan ));
+
+	<cc>// 2. Setup Encoders</cc>
+	led_strip_encoder_config_t enc_cfg = { .resolution = 10000000 };
+	enc_cfg.reset_ns = 0;  <cc>// body encoder</cc>
+	ESP_ERROR_CHECK( led_strip_new_encoder( &enc_cfg, &mgr->body_encoder ));
+	
+	enc_cfg.reset_ns = 300000;  <cc>// tail encoder</cc>
+	ESP_ERROR_CHECK( led_strip_new_encoder( &enc_cfg, &mgr->tail_encoder ));
+
+	<cc>// 3. Register Callback</cc>
+	rmt_tx_event_callbacks_t cbs = { .on_trans_done = on_tx_done };
+	rmt_tx_register_event_callbacks( mgr->tx_chan, &cbs, mgr );
+	
+	<cc>// 4. Allocate Internal DMA RAM</cc>
+	mgr->bufs[ 0 ] = heap_caps_malloc( 4096, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL );
+	mgr->bufs[ 1 ] = heap_caps_malloc( 4096, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL );
+	
+	return rmt_enable( mgr->tx_chan );
+	}
+
+void stream_manager_run (
+	rmt_stream_manager_t *mgr, 
+	uint32_t flash_addr, 
+	uint32_t size
+	) {
+	uint32_t offset = 0;
+	int turn = 0;
+	rmt_transmit_config_t tx_cfg = { .loop_count = 0 };
+
+	while ( offset < size ) {
+		uint32_t to_read = (size - offset > 4096) ? 4096 : (size - offset) ;
+		
+		<cc>// Read from Flash to the current ping-pong buffer</cc>
+		esp_flash_read( NULL, mgr->bufs[ turn ], flash_addr + offset, to_read );
+
+		<cc>// Select Encoder: Use tail_encoder only for the final chunk</cc>
+		rmt_encoder_handle_t enc = (offset + to_read < size) ? mgr->body_encoder : mgr->tail_encoder ;
+
+		<cc>// Transmit</cc>
+		ESP_ERROR_CHECK( rmt_transmit( mgr->tx_chan, enc, mgr->bufs[ turn ], to_read, &tx_cfg ));
+
+		<cc>// Wait for hardware to finish the current chunk, except for the first round.</cc>
+		xSemaphoreTake( mgr->tx_done_sem, portMAX_DELAY );
+
+		offset += to_read;
+		turn = !turn;  <cc>// Switch buffer</cc>
+		}
+	<cc>// Wait for the final buffer to be transmitted</cc>
+	xSemaphoreTake( mgr->tx_done_sem, portMAX_DELAY );
+	<cc>// Now it is safe to tear down the transmitter.</cc>
+	}
+</pre>
+
+<p>Usage in <tt>app_main.c</tt>:</p>
+
+<pre>
+void app_main( void ) 
+	{
+	rmt_stream_manager_t streamer;
+	stream_manager_init( &streamer, 18 );
+	printf( "Streaming started...\n" );
+	stream_manager_run( &streamer, 0x100000, 1024 * 1024 );
+	printf( "Streaming finished!\n" );
+}
+</pre>
+
+
+</div><!--h2--RMT Streaming Mangager-->
+
+<h2 cbc>Memory Clean-Up</h2><div>
+
+<pre>
+esp_err_t stream_manager_cleanup ( rmt_stream_manager_t *mgr ) 
+	{
+	<cc>// 1. Disable the channel first to stop any ongoing hardware activity</cc>
+	ESP_ERROR_CHECK( rmt_disable( mgr->tx_chan ));
+
+	<cc>// 2. Delete encoders (this frees the internal memory used for the translation logic)</cc>
+	ESP_ERROR_CHECK( rmt_del_encoder( mgr->body_encoder ));
+	ESP_ERROR_CHECK( rmt_del_encoder( mgr->tail_encoder ));
+
+	<cc>// 3. Delete the TX channel</cc>
+	ESP_ERROR_CHECK( rmt_del_channel( mgr->tx_chan ));
+
+	<cc>// 4. Free the DMA-capable ping-pong buffers</cc>
+	free( mgr->bufs[ 0 ] );
+	free( mgr->bufs[ 1 ] );
+
+	<cc>// 5. Delete the semaphore</cc>
+	vSemaphoreDelete( mgr->tx_done_sem );
+
+	return ESP_OK;
+	}
+</pre>
+
+</div><!--h2--Memory Clean-Up-->
+
+<h2 cbc>Flash Memory Configuration</h2><div>
+
+<p>Since you are reading 1MB from SPI Flash, make sure your Flash is configured for DIO (Dual I/O) or QIO (Quad I/O) at 40MHz or 80MHz in your project's sdkconfig. If the Flash is too slow, the esp_flash_read might take longer than the RMT takes to empty a 4KB buffer (which is ~40ms). If that happens, the RMT will finish, the semaphore will trigger, but the next esp_flash_read will still be working, causing a tiny gap in your 800 kHz output. In practice, 4KB at 40MHz Flash speed takes roughly 1-2ms, so you have a massive safety margin.</p>
+
+</div><!--h2--Flash Memory Configuration-->
+
+<h2 cbc>Working with Lighting Zones</h2><div>
+
+<p>We can reduce the amout of RAM further with "lighting zones", a number of consecutive LEDs that share the same settings. This approach mimics the traditional use of individual "lamps".</p>
+
+<p>A function reads the lighting zones from SPI flash memory, applies the lighting zone state values (RGBW values) and fills the desired RMT transmission buffer, A or B.</p>
+
+<pre>
+function fillRMTTXBuffer 
+	( 
+	void * buffer ,
+	size_t offset ,
+	size_t count
+	) {
+	const lightingZones = getLighingZonesCount( );
+	const lightingZoneData [ ] = readSPI( lightingZones * sizeof( lightingZoneType ));
+	...
+	}
+</pre>
+
+</div><!--h2--Working with Lighting Zones-->
+
+<h2 cbc>Final Version</h2><div>
+
+<p>This version uses a <em>task notification</em> instead of a semaphore. a task notification is more light-weight and a little bit faster than a semaphore while the functionality is similar.</p>
+
+<pre>
+#include <stdio.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "driver/rmt_tx.h"
+#include "led_strip_encoder.h"
+#include "esp_flash.h"
+
+#define CHUNK_SIZE 4096
+#define GPIO_OUT   18
+
+typedef struct {
+	rmt_channel_handle_t tx_chan;
+	rmt_encoder_handle_t body_encoder;
+	rmt_encoder_handle_t tail_encoder;
+	TaskHandle_t streaming_task_handle;
+	uint8_t *bufs[ 2 ]; 
+	}	rmt_stream_manager_t;
+
+<cc>// ISR Callback: Wakeup data pump task</cc>
+static bool IRAM_ATTR on_tx_done (
+	rmt_channel_handle_t chan, 
+	const rmt_tx_done_event_data_t *edata, 
+	void *ctx
+	) {
+	rmt_stream_manager_t *mgr = (rmt_stream_manager_t *) ctx ;  <cc>Context variable</cc>
+	<cc>// Release data pump semaphore</cc>
+	BaseType_t high_task_wakeup = pdFALSE;
+	vTaskNotifyGiveFromISR( mgr->streaming_task_handle, &high_task_wakeup );
+	return high_task_wakeup == pdTRUE;
+}
+
+esp_err_t stream_manager_init ( 
+	rmt_stream_manager_t *mgr, 
+	int gpio_num
+	) {
+	<cc>// Create RMT channel</cc>
+	rmt_tx_channel_config_t tx_config = {
+		.clk_src = RMT_CLK_SRC_DEFAULT,
+		.gpio_num = gpio_num,
+		.resolution_hz = 10000000,  <cc>// 10 MHz</cc> 
+		.mem_block_symbols = 64,
+		.trans_queue_depth = 4,  <cc>// DMA command buffer size</cc>
+#if CONFIG_IDF_TARGET_ESP32
+		.flags.with_dma = 0, <cc>// Classic ESP32 has no RMT DMA</cc>
+#else
+		.flags.with_dma = 1, <cc>// S3, C3, etc.</cc>
+#endif
+	};
+	rmt_new_tx_channel( &tx_config, &mgr->tx_chan );
+
+	<cc>// 2. Create symbol encoders for body and tail chunks</cc>
+	<cc>// The new led strip encoders know how to produce the correct</cc>
+	<cc>// RMT symbols for WS2812 LEDs.</cc>
+	led_strip_encoder_config_t enc_cfg = { .resolution = 10000000 };  <cc>10 MHz clock source</cc>
+	enc_cfg.reset_ns = 0;  <cc>// no gap between chunks</cc>
+	led_strip_new_encoder( &enc_cfg, &mgr->body_encoder );
+	enc_cfg.reset_ns = 300000;  <cc>// long space mark after last data chunk</cc>
+	led_strip_new_encoder( &enc_cfg, &mgr->tail_encoder );
+
+	<cc>// 3. Register callback</cc>
+	<cc>// The callback function wakes the data pump task.</cc>
+	rmt_tx_event_callbacks_t cbs = { .on_trans_done = on_tx_done };
+	rmt_tx_register_event_callbacks( mgr->tx_chan, &cbs, mgr );
+
+	<cc>// 4. Allocate Buffers for the data pump</cc>
+	mgr->bufs[ 0 ] = heap_caps_malloc( CHUNK_SIZE, MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL );
+	mgr->bufs[ 1 ] = heap_caps_malloc( CHUNK_SIZE, MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL );
+	
+	<cc>// Enable the transport channel</cc>
+	return rmt_enable( mgr->tx_chan );
+}
+
+void stream_manager_run ( 
+	<cc>// This function runs the data pump</cc>
+	rmt_stream_manager_t *mgr, 
+	uint32_t flash_addr,  <cc>// Begin of data</cc> 
+	uint32_t size  <cc>// Length of data</cc>
+	) {
+	<cc>// Create the buffer access semaphore in released state</cc>
+	mgr->streaming_task_handle = xTaskGetCurrentTaskHandle( );
+	xTaskNotifyGive( mgr->streaming_task_handle );
+	uint32_t offset = 0;
+	int turn = 0;
+	rmt_transmit_config_t tx_cfg = { .loop_count = 0 };  <cc>// do not repeat RMT buffer transmission</cc>
+
+	while ( offset < size ) {
+		uint32_t bytesToRead = (size - offset > CHUNK_SIZE) ? CHUNK_SIZE : (size - offset);
+
+		<cc>// Wait for permission (notification from callback fn), then fill buffer and transmit</cc>
+		ulTaskNotifyTake( pdTRUE, portMAX_DELAY );
+		esp_flash_read( NULL, mgr->bufs[ turn ], flash_addr + offset, bytesToRead );
+		rmt_encoder_handle_t enc = (offset + bytesToRead < size) ? mgr->body_encoder : mgr->tail_encoder;
+		rmt_transmit( mgr->tx_chan, enc, mgr->bufs[ turn ], bytesToRead, &tx_cfg );
+
+		<cc>// Prepare for the next chunk of data</cc>
+		offset += bytesToRead;
+		turn = ! turn;
+		}
+	<cc>// Make sure that the final chunk has been transmitted </cc>
+	<cc>// before the stream manager is torn down.</cc>
+	ulTaskNotifyTake( pdTRUE, portMAX_DELAY );
+}
+</pre>
+
+</div><!--h2--Final Version-->
+
+</body></html>

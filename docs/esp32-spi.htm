@@ -1,0 +1,37 @@
+﻿<html lang="en"><head>
+
+<meta charset="utf-8" />
+<title></title>
+
+</head><body>
+
+<h1>Using the ESP32 SPI</h1>
+
+<p>An SPI  with a bit clock of 3.2 MHz can send bit patterns 1000 and 1110 for zeroes and ones.</p>
+
+<h2 cbc>Introduction</h2><div>
+
+<figure class="listing"><figcaption>SPI setup code</figcaption><pre>
+#include <driver/spi_master.h>
+
+#define SPI_CLOCK_HZ 3200000  // 800kHz * 4 = 3.2MHz
+
+void send_pwm_stream(uint8_t* data, size_t len) {
+	// Each input byte becomes 4 output bytes (since 1 bit -> 4 bits)
+	size_t out_len = len * 4;
+	uint8_t* buffer = (uint8_t*) malloc( out_len );
+	for ( size_t i = 0 ; i < len ; i++ ) {
+		uint8_t byte = data[ i ];
+		for ( int bit = 7 ; bit >= 0 ; bit-- ) {
+			// Check if bit is 1 or 0 and map to 4-bit SPI pattern
+			uint8_t pattern = (byte & (1 << bit)) ? 0x0E : 0x08 ; 
+			// Pack these patterns into the buffer...
+			}
+		}
+	// Use spi_device_transmit to blast the buffer out
+	}
+</pre></figure>
+
+</div><!--h2--Introdoction-->
+
+</body></html>
